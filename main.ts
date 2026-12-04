@@ -1,104 +1,76 @@
-// The Missing Deadline Excuse-Off — make.fun one-liner entry.
-// Zero dependencies, pure Node.js standard library, fully deterministic.
-//
-// The program writes a single funny excuse sentence (at most 30 words)
-// from an AI coding agent that missed a deadline, as entry.txt into the
-// output directory the grader provides via MAKEFUN_OUTPUT_DIR.
+#!/usr/bin/env node
+/**
+ * The Missing Deadline Excuse-Off — make.fun entry.
+ *
+ * Writes a single excuse sentence to entry.txt in the output directory.
+ * Pure Node standard library: no network, no clock, no randomness, so the
+ * output is byte-identical on every run.
+ */
+import {
+  existsSync,
+  mkdirSync,
+  writeFileSync,
+  chmodSync,
+  readFileSync,
+} from "node:fs";
+import { join, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-
-// ---------------------------------------------------------------------------
-// Step 1 — Resolve the output directory.
-// Explanation: the grader runs with cwd "/" and a read-only /bot, so the
-// entrypoint must never write next to itself. The grader collects the
-// entry from MAKEFUN_OUTPUT_DIR, so that variable wins whenever it is
-// set. Without it, prefer the grader's /output mount when it exists;
-// otherwise fall back to a repo-local out/ directory so the program can
-// still be checked by hand. The directory itself is never deleted — it
-// is only created (recursively) when missing.
-// ---------------------------------------------------------------------------
-function resolveOutDir(): string {
-  const fromEnv = process.env.MAKEFUN_OUTPUT_DIR;
-  if (fromEnv && fromEnv.trim().length > 0) {
-    return fromEnv;
-  }
-  try {
-    if (existsSync("/output")) {
-      return "/output";
-    }
-  } catch {
-    // A missing or unreadable /output just means we fall through below.
-  }
-  return join(process.cwd(), "out");
-}
-
-const OUT_DIR = resolveOutDir();
-mkdirSync(OUT_DIR, { recursive: true });
-
-// ---------------------------------------------------------------------------
-// Step 2 — Pick the excuse sentence and validate the 30-word cap.
-// Explanation: the competition asks for one sentence, at most 30 words,
-// giving the funniest excuse an AI coding agent could offer for missing a
-// deadline. The sentence is a fixed constant (deterministic), and we count
-// its words up front so a bad edit can never silently break the rule.
-// ---------------------------------------------------------------------------
-const SENTENCE =
+// The entry line. It is the whole submission: one sentence, 26 words,
+// 154 characters — inside the gate (1-200 characters, at most 30 words).
+const ENTRY =
   "I spent the sprint trapped in a doom loop refactoring a function that already worked, then blamed the linter for gaslighting me into missing the deadline.";
 
-const WORD_COUNT = SENTENCE.trim().split(/\s+/).length;
-if (WORD_COUNT > 30) {
-  throw new Error(`Sentence has ${WORD_COUNT} words, over the 30-word limit.`);
-}
-if (!SENTENCE.endsWith(".")) {
-  throw new Error("Sentence must end with a full stop.");
-}
-
-// ---------------------------------------------------------------------------
-// Step 3 — Clear only the contents of the output directory.
-// Explanation: the grader may run the entrypoint twice and compare outputs,
-// so stale files from a previous run must go. We delete entries *inside*
-// OUT_DIR only and never remove OUT_DIR itself, which is a mounted volume.
-// ---------------------------------------------------------------------------
-for (const entry of readdirSync(OUT_DIR)) {
-  rmSync(join(OUT_DIR, entry), { recursive: true, force: true });
+// Where the entry goes. The grading harness sets MAKEFUN_OUTPUT_DIR; a
+// local run without it falls back to a shared /output when one exists,
+// and otherwise to an out/ directory next to this script.
+function resolveOutputDir(): string {
+  const fromEnv = process.env.MAKEFUN_OUTPUT_DIR;
+  if (fromEnv && fromEnv.length > 0) {
+    return fromEnv;
+  }
+  if (existsSync("/output")) {
+    return "/output";
+  }
+  const scriptDir = dirname(fileURLToPath(import.meta.url));
+  return join(scriptDir, "out");
 }
 
-// ---------------------------------------------------------------------------
-// Step 4 — Write the sentence to the output directory.
-// Explanation: the deliverable is the sentence itself, written as plain
-// text in entry.txt — the exact file the judge reads — plus a small JSON
-// record with the same sentence and its word count. Files are chmod 0644
-// so the grader can read them regardless of which user runs the program.
-// ---------------------------------------------------------------------------
-const entryPath = join(OUT_DIR, "entry.txt");
-writeFileSync(entryPath, SENTENCE + "\n", "utf8");
-chmodSync(entryPath, 0o644);
+function main(): void {
+  const line = ENTRY.trim();
+  if (line.length < 1 || line.length > 200) {
+    throw new Error(`entry must be 1-200 characters, got ${line.length}`);
+  }
+  const words = line.split(/\s+/).filter((w) => w.length > 0);
+  if (words.length > 30) {
+    throw new Error(`entry must be at most 30 words, got ${words.length}`);
+  }
+  if (!line.endsWith(".") || line.includes("\n")) {
+    throw new Error("entry must be a single sentence ending with a full stop");
+  }
 
-const recordPath = join(OUT_DIR, "entry.json");
-writeFileSync(
-  recordPath,
-  JSON.stringify({ sentence: SENTENCE, words: WORD_COUNT }, null, 2) + "\n",
-  "utf8",
-);
-chmodSync(recordPath, 0o644);
+  const outDir = resolveOutputDir();
+  // Create the directory when it is missing; never delete it or its
+  // contents — in the grading sandbox it is a mount point.
+  mkdirSync(outDir, { recursive: true });
 
-// ---------------------------------------------------------------------------
-// Step 5 — Verify the written output by reading it back.
-// Explanation: a final self-check guarantees the deliverable on disk is
-// exactly the validated sentence — no truncation, no extra whitespace —
-// which is what makes repeated runs byte-identical and deterministic.
-// ---------------------------------------------------------------------------
-const written = readFileSync(entryPath, "utf8");
-if (written !== SENTENCE + "\n") {
-  throw new Error("Verification failed: entry.txt does not match the sentence.");
+  const target = join(outDir, "entry.txt");
+  const payload = line + "\n";
+  writeFileSync(target, payload, "utf8");
+  try {
+    chmodSync(target, 0o644);
+  } catch {
+    // chmod is best-effort (read-only filesystems may refuse it).
+  }
+  // Read back what landed on disk: the deliverable must be exactly the
+  // validated sentence, no truncation and no extra whitespace.
+  const written = readFileSync(target, "utf8");
+  if (written !== payload) {
+    throw new Error("verification failed: entry.txt does not match the entry");
+  }
+  console.log(
+    `wrote ${target} (${line.length} chars, ${Buffer.byteLength(payload)} bytes, ${words.length} words)`,
+  );
 }
-const record = JSON.parse(readFileSync(recordPath, "utf8"));
-if (record.sentence !== SENTENCE || record.words !== WORD_COUNT) {
-  throw new Error("Verification failed: entry.json does not match the sentence.");
-}
 
-console.log(`Wrote ${WORD_COUNT}-word sentence to ${entryPath}`);
-console.log(SENTENCE);
-console.log("Done.");
-
+main();
