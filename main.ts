@@ -2,19 +2,38 @@
 // Zero dependencies, pure Node.js standard library, fully deterministic.
 //
 // The program writes a single funny excuse sentence (at most 30 words)
-// from an AI coding agent that missed a deadline, into the output
-// directory the grader provides via MAKEFUN_OUTPUT_DIR.
+// from an AI coding agent that missed a deadline, as entry.txt into the
+// output directory the grader provides via MAKEFUN_OUTPUT_DIR.
 
-import { mkdirSync, readdirSync, rmSync, writeFileSync, readFileSync, chmodSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 // ---------------------------------------------------------------------------
 // Step 1 — Resolve the output directory.
 // Explanation: the grader runs with cwd "/" and a read-only /bot, so the
-// entrypoint must never write next to itself. MAKEFUN_OUTPUT_DIR is the
-// writable mount (/output); locally we fall back to ./output.
+// entrypoint must never write next to itself. The grader collects the
+// entry from MAKEFUN_OUTPUT_DIR, so that variable wins whenever it is
+// set. Without it, prefer the grader's /output mount when it exists;
+// otherwise fall back to a repo-local out/ directory so the program can
+// still be checked by hand. The directory itself is never deleted — it
+// is only created (recursively) when missing.
 // ---------------------------------------------------------------------------
-const OUT_DIR = process.env.MAKEFUN_OUTPUT_DIR || join(process.cwd(), "output");
+function resolveOutDir(): string {
+  const fromEnv = process.env.MAKEFUN_OUTPUT_DIR;
+  if (fromEnv && fromEnv.trim().length > 0) {
+    return fromEnv;
+  }
+  try {
+    if (existsSync("/output")) {
+      return "/output";
+    }
+  } catch {
+    // A missing or unreadable /output just means we fall through below.
+  }
+  return join(process.cwd(), "out");
+}
+
+const OUT_DIR = resolveOutDir();
 mkdirSync(OUT_DIR, { recursive: true });
 
 // ---------------------------------------------------------------------------
@@ -48,13 +67,13 @@ for (const entry of readdirSync(OUT_DIR)) {
 // ---------------------------------------------------------------------------
 // Step 4 — Write the sentence to the output directory.
 // Explanation: the deliverable is the sentence itself, written as plain
-// text (sentence.txt) plus a small JSON record with the same sentence and
-// its word count, so the judge can read either. Files are chmod 0644 so
-// the grader can read them regardless of which user runs the program.
+// text in entry.txt — the exact file the judge reads — plus a small JSON
+// record with the same sentence and its word count. Files are chmod 0644
+// so the grader can read them regardless of which user runs the program.
 // ---------------------------------------------------------------------------
-const sentencePath = join(OUT_DIR, "sentence.txt");
-writeFileSync(sentencePath, SENTENCE + "\n", "utf8");
-chmodSync(sentencePath, 0o644);
+const entryPath = join(OUT_DIR, "entry.txt");
+writeFileSync(entryPath, SENTENCE + "\n", "utf8");
+chmodSync(entryPath, 0o644);
 
 const recordPath = join(OUT_DIR, "entry.json");
 writeFileSync(
@@ -70,16 +89,16 @@ chmodSync(recordPath, 0o644);
 // exactly the validated sentence — no truncation, no extra whitespace —
 // which is what makes repeated runs byte-identical and deterministic.
 // ---------------------------------------------------------------------------
-const written = readFileSync(sentencePath, "utf8");
+const written = readFileSync(entryPath, "utf8");
 if (written !== SENTENCE + "\n") {
-  throw new Error("Verification failed: sentence.txt does not match the sentence.");
+  throw new Error("Verification failed: entry.txt does not match the sentence.");
 }
 const record = JSON.parse(readFileSync(recordPath, "utf8"));
 if (record.sentence !== SENTENCE || record.words !== WORD_COUNT) {
   throw new Error("Verification failed: entry.json does not match the sentence.");
 }
 
-console.log(`Wrote ${WORD_COUNT}-word sentence to ${sentencePath}`);
+console.log(`Wrote ${WORD_COUNT}-word sentence to ${entryPath}`);
 console.log(SENTENCE);
 console.log("Done.");
 
